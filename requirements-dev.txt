@@ -1,4 +1,7 @@
 -r requirements.txt
+matplotlib
+shapely
+openpyxl
 jupyter
 jupytext
 

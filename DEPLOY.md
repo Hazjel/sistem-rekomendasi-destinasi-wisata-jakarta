@@ -8,10 +8,10 @@ online lebih dulu, karena frontend memanggilnya.
 2 project Vercel terpisah (repo tetap terpisah):
 - **Frontend** → Vercel (situs statis React). Foto venue sudah di-bundle
   sebagai aset statis (`public/photos/`), jadi tak butuh backend untuk gambar.
-- **Backend** → Vercel (Python serverless, `vercel.json` + `api/index.py`).
+- **Backend** → Vercel (FastAPI, entrypoint root `app.py`).
   `maxDuration` diset 60 s agar rute GWO-TS multi-hari tak timeout (aktualnya
   ~1–2 s/run, jauh di bawah batas). Dependensi dirampingkan di
-  `api/requirements.txt`.
+  `requirements.txt`.
 
 > **Catatan risiko:** ukuran paket backend (pandas+sklearn+scipy) besar dan
 > mendekati batas Vercel. Bila deploy backend gagal karena ukuran, opsi
@@ -25,8 +25,8 @@ frontend.
 ### Langkah backend (repo ini) → Vercel
 
 1. [vercel.com](https://vercel.com) → daftar via GitHub (gratis, tanpa kartu).
-2. **Add New → Project** → import repo ini. Vercel membaca `vercel.json`
-   (runtime Python) & `api/requirements.txt` otomatis.
+2. **Add New → Project** → import repo ini. Vercel mendeteksi `app.py`
+   sebagai aplikasi FastAPI dan memasang dependensi dari `requirements.txt`.
 3. **Environment Variables**: `FRONTEND_ORIGINS` (isi setelah frontend deploy),
    `GOOGLE_PLACES_KEY` (opsional — foto sudah statis, biasanya tak perlu).
 4. **Deploy** → catat URL, uji `https://<backend>/health`.
@@ -66,8 +66,8 @@ Bagian di bawah dipertahankan sebagai alternatif bila diperlukan.
 1. Push repo ini ke GitHub (5 CSV serving sudah dikeluarkan dari LFS jadi file
    biasa, jadi Vercel bisa membacanya — tak perlu `git lfs pull`).
 2. [vercel.com](https://vercel.com) → **Add New** → **Project** → import repo ini.
-3. Vercel membaca `vercel.json` (runtime Python, entry `api/index.py`) dan
-   `api/requirements.txt` (dependensi ramping) otomatis.
+3. Vercel mendeteksi FastAPI dari entrypoint root `app.py`; `vercel.json`
+   mengatur durasi function dan menyertakan dataset serving.
 4. **Environment Variables**:
    - `FRONTEND_ORIGINS` = URL frontend Vercel (isi setelah A2).
    - `GOOGLE_PLACES_KEY` = (opsional) foto venue.

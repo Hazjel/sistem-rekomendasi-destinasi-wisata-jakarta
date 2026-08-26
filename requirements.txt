@@ -9,6 +9,3 @@ uvicorn
 pydantic
 python-dotenv
 folium
-matplotlib
-shapely
-openpyxl
