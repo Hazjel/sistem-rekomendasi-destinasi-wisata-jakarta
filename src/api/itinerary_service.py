@@ -175,7 +175,7 @@ def build_itinerary(preference_text=None, budget="menengah", n_days=2,
         if bad:
             raise ValueError(f"venue_id tidak dikenal: {bad}")
         ids = list(venue_ids)
-        scored = cbf.score(preference_text or None, budget)
+        scored = cbf.score(preference_text or None, budget, expand_query=True)
         sat_all = dict(zip(scored["venue_id"], scored["satisfaction"]))
         # venue pilihan user di luar filter budget tetap dihormati (user tahu
         # harganya) — satisfaction fallback 0.5 netral kalau tak ada di scored
@@ -183,7 +183,8 @@ def build_itinerary(preference_text=None, budget="menengah", n_days=2,
     else:
         if not preference_text:
             raise ValueError("mode otomatis butuh preference_text")
-        ids, sat = cbf.candidates(n_days, preference_text, budget)
+        ids, sat = cbf.candidates(n_days, preference_text, budget,
+                                  expand_query=True)
 
     # --- hotel ---
     hotel = None

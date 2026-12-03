@@ -9,6 +9,7 @@ ditambah:
     satisfaction = W_SIM * skor_CBF + W_POP * rating_norm   (config)
 """
 import os
+import re
 import sys
 
 import numpy as np
@@ -19,6 +20,75 @@ from sklearn.preprocessing import minmax_scale
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 import config
+
+# Ekspansi kueri Indonesia -> Inggris (opt-in, dipakai jalur web saja).
+# Teks TF-IDF (venue_category + deskripsi Google) mayoritas berbahasa Inggris,
+# jadi "kebun binatang"/"akuarium" tidak ada di vocabulary dan similarity = 0.
+# Target Inggris hanya kata yang memang ada di vocabulary TF-IDF.
+# Sengaja TIDAK ada "air" tunggal: bentrok dgn "air mancur" & "open air".
+# ponytail: kamus statis; kalau data venue/deskripsi berubah, cek ulang target
+# lewat tests/test_cbf_query_expansion.py (opsi B: index bilingual).
+_ID_EN_TERMS = {
+    "taman hiburan": "theme park amusement",
+    "taman bermain": "theme park playground",
+    "kebun binatang": "zoo",
+    "taman margasatwa": "zoo",
+    "taman air": "water park",
+    "wahana air": "water park",
+    "wisata air": "water park",
+    "waterpark": "water park",
+    "wahana": "theme park amusement",
+    "hiburan": "entertainment amusement",
+    "margasatwa": "zoo",
+    "satwa": "zoo",
+    "binatang": "zoo",
+    "hewan": "zoo",
+    "akuarium": "aquarium",
+    "pantai": "beach",
+    "masjid": "mosque",
+    "gereja": "church",
+    "katedral": "church",
+    "kuil": "temple",
+    "vihara": "temple",
+    "wihara": "temple",
+    "klenteng": "temple",
+    "kelenteng": "temple",
+    "pura": "temple",
+    "galeri": "gallery",
+    "seni": "art",
+    "sejarah": "history historic",
+    "budaya": "cultural culture",
+    "monumen": "monument",
+    "tugu": "monument",
+    "taman": "park garden",
+    "danau": "lake",
+    "alam": "nature forest mangrove",
+    "teater": "theater performing",
+    "perpustakaan": "library",
+    "keluarga": "family",
+    "anak": "family playground",
+}
+# frasa multi-kata dicocokkan (dan dibuang) dulu, supaya "taman hiburan"
+# tidak ikut memicu "taman" -> park garden
+_ID_EN_PATTERNS = [
+    (re.compile(rf"\b{re.escape(idn)}\b"), en)
+    for idn, en in sorted(_ID_EN_TERMS.items(), key=lambda kv: -kv[0].count(" "))
+]
+
+
+def expand_query_id(text):
+    """Tambahkan padanan Inggris di belakang kueri; kata asli dipertahankan.
+
+    Tanpa istilah Indonesia yang dikenal -> teks dikembalikan apa adanya.
+    """
+    rest, extra = text.lower(), []
+    for pat, en in _ID_EN_PATTERNS:
+        rest, n = pat.subn(" ", rest)
+        if n:
+            extra.extend(en.split())
+    if not extra:
+        return text
+    return f"{text} {' '.join(dict.fromkeys(extra))}"
 
 
 class ContentBasedFilter:
@@ -43,12 +113,15 @@ class ContentBasedFilter:
             lambda c: config.CATEGORY_PRICE_LEVEL.get(
                 c, config.CATEGORY_PRICE_LEVEL["DEFAULT"]))
 
-    def score(self, preference_text=None, budget=None):
+    def score(self, preference_text=None, budget=None, expand_query=False):
         """Skor CBF + satisfaction utk semua venue.
 
         preference_text : teks preferensi turis, mis. "museum sejarah budaya"
                           (None -> similarity 0, satisfaction = popularitas saja)
         budget          : 'hemat' / 'menengah' / 'bebas' / None (tanpa filter)
+        expand_query    : True -> kueri Indonesia ditambah padanan Inggris
+                          (expand_query_id). Default False = perilaku riset
+                          (experiment.py, notebook) tidak berubah.
 
         Returns DataFrame (venue_id, name, venue_category, cbf_score,
         satisfaction) terurut satisfaction desc — venue di atas budget
@@ -56,6 +129,8 @@ class ContentBasedFilter:
         """
         df = self.df
         if preference_text:
+            if expand_query:
+                preference_text = expand_query_id(preference_text)
             q = self._tfidf.transform([preference_text])
             sim = cosine_similarity(q, self._mat).ravel()
         else:
@@ -75,7 +150,7 @@ class ContentBasedFilter:
 
     def candidates(self, n_days, preference_text=None, budget=None,
                    per_day=config.CANDIDATES_PER_DAY,
-                   mmr_lambda=config.CBF_MMR_LAMBDA):
+                   mmr_lambda=config.CBF_MMR_LAMBDA, expand_query=False):
         """Top-N kandidat utk optimizer (N = per_day x n_days), seleksi MMR.
 
         MMR (Maximal Marginal Relevance): kandidat dipilih iteratif —
@@ -87,7 +162,7 @@ class ContentBasedFilter:
         Returns (list venue_id, dict venue_id -> satisfaction).
         """
         n = per_day * n_days
-        scored = self.score(preference_text, budget)
+        scored = self.score(preference_text, budget, expand_query=expand_query)
         if mmr_lambda >= 1.0 or len(scored) <= n:
             scored = scored.head(n)
             ids = scored["venue_id"].tolist()
