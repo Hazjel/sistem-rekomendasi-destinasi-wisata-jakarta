@@ -3,6 +3,7 @@
 Jalankan dari root repo:  python tests/test_cbf_query_expansion.py
 Tanpa pytest — assert biasa; exit code != 0 kalau ada yang gagal.
 """
+import io
 import os
 import subprocess
 import sys
@@ -13,8 +14,9 @@ import pandas as pd
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "src", "modeling"))
+sys.path.insert(0, os.path.join(ROOT, "src", "api"))
 
-from cbf import ContentBasedFilter  # noqa: E402
+from cbf import _ID_EN_TERMS, ContentBasedFilter, expand_query_id  # noqa: E402
 
 # Commit origin/main sebelum ekspansi kueri — acuan jalur riset (experiment.py).
 BASE_SHA = "5b04cf91c44b09c8d3c76fbaf83012c1601cc967"
@@ -24,16 +26,44 @@ RESEARCH = [("museum sejarah budaya", "menengah", 1),
             ("museum taman pantai monumen", "menengah", 5)]
 FUN = {"Theme Park", "Zoo", "Aquarium", "Water Park"}
 ID_QUERY = "taman hiburan kebun binatang akuarium"
+# Kontrak kamus: kueri -> padanan Inggris yang HARUS ditambahkan di belakang.
+EXPANSIONS = {
+    ID_QUERY: "theme park amusement zoo aquarium",
+    "pantai": "beach",
+    "masjid": "mosque",
+    "gereja": "church",
+    "kebun binatang": "zoo",
+    "akuarium": "aquarium",
+    "taman air": "water park",
+}
+
+
+def _git_show(path):
+    return subprocess.check_output(
+        ["git", "show", f"{BASE_SHA}:{path}"], cwd=ROOT)
+
+
+def _base_module(name, path):
+    mod = types.ModuleType(name)
+    mod.__file__ = os.path.join(ROOT, path)
+    exec(compile(_git_show(path).decode("utf-8"), name, "exec"), mod.__dict__)
+    return mod
 
 
 def _baseline_cbf():
-    """ContentBasedFilter dari cbf.py di BASE_SHA (butuh git + riwayat commit)."""
-    src = subprocess.check_output(
-        ["git", "show", f"{BASE_SHA}:src/modeling/cbf.py"], cwd=ROOT)
-    mod = types.ModuleType("cbf_base")
-    mod.__file__ = os.path.join(ROOT, "src", "modeling", "cbf.py")
-    exec(compile(src.decode("utf-8"), "cbf_base", "exec"), mod.__dict__)
-    return mod.ContentBasedFilter()
+    """ContentBasedFilter yang SELURUHNYA dari BASE_SHA: cbf.py, config.py dan
+    CSV venue (butuh git + riwayat commit). Perubahan config/CSV di working
+    tree jadi ikut terdeteksi, bukan hanya perubahan cbf.py."""
+    base_config = _base_module("config_base", "config.py")
+    head_config = sys.modules["config"]
+    sys.modules["config"] = base_config      # `import config` milik cbf.py base
+    try:
+        base_cbf = _base_module("cbf_base", "src/modeling/cbf.py")
+    finally:
+        sys.modules["config"] = head_config
+    assert base_cbf.config is base_config
+    csv = _git_show(base_config.CLUSTERED_VENUES_CSV)
+    return base_cbf.ContentBasedFilter(io.BytesIO(csv))
 
 
 def test_research_path_unchanged(cbf):
@@ -80,9 +110,31 @@ def test_english_query_unaffected(cbf):
     print(f"PASS 4 kueri Inggris {q!r}: expand on == off")
 
 
+def test_expansion_contract(cbf):
+    assert _ID_EN_TERMS["kebun binatang"] == "zoo"
+    for query, english in EXPANSIONS.items():
+        assert expand_query_id(query) == f"{query} {english}", \
+            (query, expand_query_id(query))
+    print(f"PASS kontrak: {len(EXPANSIONS)} kueri mendapat padanan Inggris "
+          "yang diharapkan")
+    # deret whitespace (spasi ganda, tab, newline) tidak boleh memecah frasa;
+    # teks asli pengguna tetap utuh di keluaran
+    for raw, english in [("taman  hiburan", "theme park amusement"),
+                         ("taman\thiburan", "theme park amusement"),
+                         ("taman \n hiburan", "theme park amusement"),
+                         ("  kebun   binatang\t", "zoo"),
+                         ("taman  air", "water park")]:
+        assert expand_query_id(raw) == f"{raw} {english}", \
+            (raw, expand_query_id(raw))
+    double = ID_QUERY.replace("taman ", "taman  ")
+    assert double != ID_QUERY
+    assert cbf.candidates(3, double, "bebas", expand_query=True) == \
+        cbf.candidates(3, ID_QUERY, "bebas", expand_query=True)
+    print("PASS whitespace: spasi ganda/tab/newline tetap cocok sebagai frasa")
+
+
 def test_phrase_consumed_before_single_word(cbf):
     # "taman hiburan" tidak boleh ikut memicu "taman" -> park garden
-    from cbf import _ID_EN_TERMS, expand_query_id
     vocab = cbf._tfidf.vocabulary_
     missing = {w for en in _ID_EN_TERMS.values() for w in en.split()
                if w not in vocab}
@@ -95,11 +147,73 @@ def test_phrase_consumed_before_single_word(cbf):
           "dulu; kata asli dipertahankan")
 
 
+def _handed_to_optimizer(svc, **kwargs):
+    """(ids, satisfaction) yang diserahkan build_itinerary ke TTDPProblem."""
+    class Captured(Exception):
+        pass
+
+    def spy(ids, **kw):
+        raise Captured(list(ids), dict(kw["satisfaction"]))
+
+    real, svc.TTDPProblem = svc.TTDPProblem, spy
+    try:
+        svc.build_itinerary(**kwargs)
+    except Captured as c:
+        return c.args
+    finally:
+        svc.TTDPProblem = real
+    raise AssertionError("build_itinerary tidak membuat TTDPProblem")
+
+
+def test_service_passes_expand_flag():
+    """Jalur web (itinerary_service) wajib memakai ekspansi di kedua mode."""
+    import itinerary_service as svc
+    cbf = svc.cbf
+    common = dict(preference_text=ID_QUERY, budget="bebas", n_days=3,
+                  start_day="Sabtu", hotel_id=0)
+
+    # mode otomatis -> cbf.candidates(..., expand_query=True)
+    want = cbf.candidates(3, ID_QUERY, "bebas", expand_query=True)
+    assert want != cbf.candidates(3, ID_QUERY, "bebas")      # cek ini bermakna
+    got = _handed_to_optimizer(svc, venue_ids=None, **common)
+    assert got == want, "mode otomatis: kandidat/satisfaction bukan hasil ekspansi"
+    print("PASS service otomatis: 36 kandidat + satisfaction == "
+          "cbf.candidates(expand_query=True)")
+
+    # mode manual -> cbf.score(..., expand_query=True)
+    df = cbf.df
+    chosen = df[df["name"].str.contains(
+        "Dunia Fantasi|Ragunan Zoo|SeaWorld Indonesia")]["venue_id"].tolist()
+    assert len(chosen) == 3, chosen
+
+    def sat_of(**kw):
+        scored = cbf.score(ID_QUERY, "bebas", **kw)
+        return dict(zip(scored["venue_id"], scored["satisfaction"]))
+    on, off = sat_of(expand_query=True), sat_of()
+    assert all(on[v] > off[v] for v in chosen)               # cek ini bermakna
+    ids, sat = _handed_to_optimizer(svc, venue_ids=chosen, **common)
+    assert ids == chosen and sat == {v: float(on[v]) for v in chosen}, \
+        "mode manual: satisfaction bukan hasil ekspansi"
+    print("PASS service manual: satisfaction 3 venue pilihan == "
+          "cbf.score(expand_query=True)")
+
+    # ujung ke ujung (acceptance 5 tanpa HTTP): payload spesifikasi
+    out = svc.build_itinerary(venue_ids=None, **common)
+    fun = [v["name"] for d in out["days"] for v in d["visits"]
+           if v["type"] == "visit" and v["venue_category"] in FUN]
+    assert len(fun) >= 3, fun
+    print(f"PASS service ujung ke ujung: {len(fun)} wahana dikunjungi "
+          f"dari {out['summary']['n_visited']}")
+
+
 if __name__ == "__main__":
+    os.chdir(ROOT)      # config memakai path data relatif thd root repo
     cbf = ContentBasedFilter()
     test_research_path_unchanged(cbf)
     test_indonesian_query_reaches_fun_venues(cbf)
     test_single_terms(cbf)
     test_english_query_unaffected(cbf)
     test_phrase_consumed_before_single_word(cbf)
+    test_expansion_contract(cbf)
+    test_service_passes_expand_flag()
     print("SEMUA CEK LULUS")
