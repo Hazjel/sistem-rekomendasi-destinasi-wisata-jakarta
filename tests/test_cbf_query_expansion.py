@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import types
+from collections import Counter
 
 import pandas as pd
 
@@ -110,27 +111,44 @@ def test_english_query_unaffected(cbf):
     print(f"PASS 4 kueri Inggris {q!r}: expand on == off")
 
 
+def _assert_expands(query, english):
+    """Teks asli utuh sebagai awalan + tepat token padanan (urutan bebas)."""
+    out = expand_query_id(query)
+    assert out.startswith(f"{query} "), (query, out)
+    assert Counter(out[len(query) + 1:].split()) == Counter(english.split()), \
+        (query, out)
+
+
 def test_expansion_contract(cbf):
     assert _ID_EN_TERMS["kebun binatang"] == "zoo"
     for query, english in EXPANSIONS.items():
-        assert expand_query_id(query) == f"{query} {english}", \
-            (query, expand_query_id(query))
+        _assert_expands(query, english)
     print(f"PASS kontrak: {len(EXPANSIONS)} kueri mendapat padanan Inggris "
           "yang diharapkan")
-    # deret whitespace (spasi ganda, tab, newline) tidak boleh memecah frasa;
-    # teks asli pengguna tetap utuh di keluaran
+    # tanda hubung & deret whitespace (spasi ganda, tab, newline) tidak boleh
+    # memecah frasa; teks asli pengguna tetap utuh di keluaran
     for raw, english in [("taman  hiburan", "theme park amusement"),
                          ("taman\thiburan", "theme park amusement"),
                          ("taman \n hiburan", "theme park amusement"),
                          ("  kebun   binatang\t", "zoo"),
-                         ("taman  air", "water park")]:
-        assert expand_query_id(raw) == f"{raw} {english}", \
-            (raw, expand_query_id(raw))
+                         ("taman  air", "water park"),
+                         ("taman-hiburan", "theme park amusement"),
+                         ("Kebun-Binatang", "zoo"),
+                         ("taman - air", "water park")]:
+        _assert_expands(raw, english)
     double = ID_QUERY.replace("taman ", "taman  ")
     assert double != ID_QUERY
     assert cbf.candidates(3, double, "bebas", expand_query=True) == \
         cbf.candidates(3, ID_QUERY, "bebas", expand_query=True)
-    print("PASS whitespace: spasi ganda/tab/newline tetap cocok sebagai frasa")
+    # tokenizer TF-IDF (token_pattern [^:\s]+) menyimpan "taman-hiburan" utuh,
+    # jadi vektornya tak identik dgn versi berspasi -> cek ambang AC2 saja
+    hyphen = "taman-hiburan kebun-binatang akuarium"
+    ids, _ = cbf.candidates(3, hyphen, "bebas", expand_query=True)
+    cat = cbf.df.set_index("venue_id")["venue_category"]
+    n_fun = sum(cat[v] in FUN for v in ids)
+    assert n_fun >= 6, (hyphen, n_fun)
+    print("PASS whitespace/tanda hubung: spasi ganda/tab/newline/'-' tetap "
+          f"cocok sebagai frasa ({hyphen!r}: {n_fun}/36 kandidat wahana)")
 
 
 def test_phrase_consumed_before_single_word(cbf):
@@ -197,12 +215,22 @@ def test_service_passes_expand_flag():
     print("PASS service manual: satisfaction 3 venue pilihan == "
           "cbf.score(expand_query=True)")
 
-    # ujung ke ujung (acceptance 5 tanpa HTTP): payload spesifikasi
-    out = svc.build_itinerary(venue_ids=None, **common)
+
+
+def test_http_itinerary():
+    """Ujung ke ujung lewat HTTP (acceptance 5): entrypoint Vercel app.py ->
+    rute POST /itinerary -> service -> optimizer. Rute hilang = 404 = gagal."""
+    from fastapi.testclient import TestClient    # butuh httpx (requirements-dev)
+    from app import app
+    r = TestClient(app).post("/itinerary", json={
+        "preference_text": ID_QUERY, "budget": "bebas", "n_days": 3,
+        "start_day": "Sabtu", "hotel_id": 0, "venue_ids": None})
+    assert r.status_code == 200, (r.status_code, r.text[:300])
+    out = r.json()
     fun = [v["name"] for d in out["days"] for v in d["visits"]
            if v["type"] == "visit" and v["venue_category"] in FUN]
     assert len(fun) >= 3, fun
-    print(f"PASS service ujung ke ujung: {len(fun)} wahana dikunjungi "
+    print(f"PASS HTTP POST /itinerary 200: {len(fun)} wahana dikunjungi "
           f"dari {out['summary']['n_visited']}")
 
 
@@ -216,4 +244,5 @@ if __name__ == "__main__":
     test_phrase_consumed_before_single_word(cbf)
     test_expansion_contract(cbf)
     test_service_passes_expand_flag()
+    test_http_itinerary()
     print("SEMUA CEK LULUS")

@@ -81,9 +81,10 @@ def expand_query_id(text):
 
     Tanpa istilah Indonesia yang dikenal -> teks dikembalikan apa adanya.
     """
-    # deret whitespace (spasi ganda, tab, newline) diratakan di salinan untuk
-    # pencocokan saja, supaya "taman  hiburan" tetap cocok sebagai frasa
-    rest, extra = " ".join(text.lower().split()), []
+    # tanda hubung & deret whitespace (spasi ganda, tab, newline) diratakan di
+    # salinan untuk pencocokan saja, supaya "taman-hiburan" / "taman  hiburan"
+    # tetap cocok sebagai frasa
+    rest, extra = " ".join(text.lower().replace("-", " ").split()), []
     for pat, en in _ID_EN_PATTERNS:
         rest, n = pat.subn(" ", rest)
         if n:

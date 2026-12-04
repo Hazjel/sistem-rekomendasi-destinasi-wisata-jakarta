@@ -1,6 +1,7 @@
 -r requirements.txt
 matplotlib
 shapely
+httpx      # FastAPI TestClient (tests/test_cbf_query_expansion.py)
 openpyxl
 jupyter
 jupytext
